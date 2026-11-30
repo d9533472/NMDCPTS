@@ -1828,7 +1828,7 @@ function shipPopup(x, p) {
     ${L('Speed', '航速')} ${n(p.speed, 1, ' kn')} · ${L('Course', '航向')} ${n(p.course, 0, '°')}<br>
     ${p.status ? esc(p.status) + '<br>' : ''}${p.dest ? L('Destination: ', '目的地：') + '<span class="notr">' + esc(p.dest) + '</span><br>' : ''}
     <span class="mono">${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}</span><br>
-    ${L('AIS position time: ', 'AIS 定位時間：')}${esc(aisWhen(p.at))}${url ? `<br><a href="${url}" target="_blank" rel="noopener">🌍 Where am I ↗</a>` : ''}</div>`;
+    ${L('AIS position time: ', 'AIS 定位時間：')}${esc(aisWhen(p.at))}${p.src === 'MMO' ? ` <span class="hint">${L('(from MMO)', '（鯨豚系統）')}</span>` : ''}${url ? `<br><a href="${url}" target="_blank" rel="noopener">🌍 Where am I ↗</a>` : ''}</div>`;
 }
 function wxRenderShips() {
   if (!WX.map || !L_) return;
@@ -3760,6 +3760,10 @@ function adminAisHtml() {
       <div class="toolbar"><input id="st_aiskey" class="mono" type="password" autocomplete="off" placeholder="${a.key_set ? L('•••••••• (enter a new key to replace)', '••••••••（輸入新金鑰即取代）') : L('Paste the API key', '貼上 API 金鑰')}" style="flex:1;min-width:220px">
         <button class="btn btn-secondary btn-sm" onclick="saveAisKey(this,false)">💾 ${L('Save key', '儲存金鑰')}</button>${a.key_set ? `<button class="btn btn-secondary btn-sm" onclick="saveAisKey(this,true)">🗑 ${L('Remove', '移除')}</button>` : ''}</div>
       <span class="hint">${L('Stored on the server only (never sent to browsers).', '金鑰只存在後端，不會傳到瀏覽器。')}</span></div>
+    <div class="form-group full adm-only"><label>${L('Share positions with the MMO system', '與鯨豚觀察系統共用船位')} — ${a.mmo_set ? `<span class="b b-ok">${L('Linked', '已連結')}</span>` : `<span class="b b-warn">${L('Not linked', '未連結')}</span>`}</label>
+      <div class="toolbar"><input id="st_mmokey" class="mono" type="password" autocomplete="off" placeholder="${a.mmo_set ? L('•••••••• (enter a new key to replace)', '••••••••（輸入新金鑰即取代）') : L('Paste the OPTS link key from MMO', '貼上 MMO 的 OPTS 連結金鑰')}" style="flex:1;min-width:220px">
+        <button class="btn btn-secondary btn-sm" onclick="saveMmoKey(this,false)">🔗 ${L('Link', '連結')}</button>${a.mmo_set ? `<button class="btn btn-secondary btn-sm" onclick="saveMmoKey(this,true)">🗑 ${L('Unlink', '取消連結')}</button>` : ''}</div>
+      <span class="hint">${L('Get the key in MMO → Settings → Vessel position API. Vessels MMO has fetched recently use its positions (no credits); the rest are still fetched here with Datalastic.', '金鑰在鯨豚系統「後台設定 → 船位 API」取得。鯨豚系統最近抓過的船直接用它的船位（不扣點），其他船照樣由這裡用 Datalastic 抓。')}</span></div>
     <div class="form-group full"><label>${L('Vessels to track — shown on the sea-state map and in “Where am I” on the dashboard', '要追蹤的船 — 顯示在儀表板海象地圖與「Where am I」')}</label>
       <div class="ais-list">${list.map(x => { const ok = String(x.mmsi || '').replace(/\D/g, '').length === 9; return `<label class="chk"><input type="checkbox" class="st_trk" onchange="aisCostHint()" value="${x.id}" ${ids.indexOf(x.id) >= 0 ? 'checked' : ''}> <span class="notr">${esc(x.name)}</span>${isApproved(x) ? '' : ` <span class="b b-warn">${L('Pending', '待核准')}</span>`}${ok ? '' : ` <span class="hint">⚠ ${L('no MMSI', '未填 MMSI')}</span>`}</label>`; }).join('') || `<span class="hint">${L('No vessels registered', '尚無船舶')}</span>`}</div>
       <span class="hint">${L('Only the ticked vessels are fetched. Vessels without a 9-digit MMSI are listed but cannot be located.', '只有勾選的船會抓船位。沒有 9 碼 MMSI 的船會列出但抓不到船位。')}</span></div>
@@ -3777,6 +3781,15 @@ async function saveAisKey(btn, clear) {
     S.ais = await api('admin.aisKey', clear ? { clear: true } : { key });
     if (!clear && trackedIds().length) S.ais = await api('ais.refresh');
     toast(L('Saved', '已儲存'), 'success'); renderAdmin();
+  });
+}
+async function saveMmoKey(btn, clear) {
+  const key = v('st_mmokey');
+  if (!clear && !key) { toast(L('Paste the link key first', '請先貼上連結金鑰'), 'error'); return; }
+  if (clear && !await confirmBox(L('Unlink the MMO system? All tracked vessels will use Datalastic credits again.', '確定取消連結？所有追蹤的船都會改回用 Datalastic 額度抓。'))) return;
+  await withBusy(btn, async () => {
+    S.ais = await api('admin.aisKey', clear ? { mmo_clear: true } : { mmo_key: key });
+    toast(clear ? L('Unlinked', '已取消連結') : L('Linked to the MMO system', '已連結鯨豚觀察系統'), 'success'); renderAdmin();
   });
 }
 async function saveTrack(btn) {

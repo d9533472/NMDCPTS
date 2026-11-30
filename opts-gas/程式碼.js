@@ -1547,20 +1547,47 @@ function dailyExpiryCheck() {
 // 結果存在 Script Properties（ais_positions），所有人從 data.load 讀同一份，不會每個使用者各打一次 API。
 // 每艘船每次查詢消耗 1 點 Datalastic 額度（例：120 分鐘一次 ≈ 每船每月 360 點）。
 const AIS_URL = 'https://api.datalastic.com/api/v0/vessel';
+// 鯨豚觀察系統（MMO）也追同一批船：先跟它要船位，它最近抓過的船這邊就不再扣點。連結金鑰在 MMO 後台「船位 API」區塊取得，存在 MMO_LINK_KEY。
+const MMO_API = 'https://script.google.com/macros/s/AKfycby_ZrSFXKGi9xWZAGWXgEmAcKwK7HeAdXiO7Op9yyADqrshz-iH-jjnfMpZtsmdofcjmA/exec';
 function aisData_() {
   const props = PropertiesService.getScriptProperties();
   let d = {};
   try { d = JSON.parse(props.getProperty('ais_positions') || '{}'); } catch (e) { d = {}; }
   d.key_set = !!props.getProperty('AIS_KEY');
+  d.mmo_set = !!props.getProperty('MMO_LINK_KEY');
   d.pos = d.pos || {};
   return d;
 }
 function aisKeyAdmin_(u, p) {
   requireRole_(u, ['admin']);
   const props = PropertiesService.getScriptProperties();
-  if (p.clear) props.deleteProperty('AIS_KEY');
+  if (p.mmo_clear) props.deleteProperty('MMO_LINK_KEY');
+  else if (str_(p.mmo_key)) {
+    props.setProperty('MMO_LINK_KEY', str_(p.mmo_key));
+    const r = mmoCall_([]);
+    if (!r.ok) { props.deleteProperty('MMO_LINK_KEY'); fail_('MMO link failed: ' + r.error); }
+    ensureAisTrigger_();
+  }
+  else if (p.clear) props.deleteProperty('AIS_KEY');
   else if (str_(p.key)) { props.setProperty('AIS_KEY', str_(p.key)); ensureAisTrigger_(); }
   return aisData_();
+}
+function mmoCall_(mmsi) {
+  const key = PropertiesService.getScriptProperties().getProperty('MMO_LINK_KEY');
+  if (!key) return { ok: false, error: 'not linked' };
+  try {
+    const r = UrlFetchApp.fetch(MMO_API, { method: 'post', contentType: 'text/plain', muteHttpExceptions: true,
+      payload: JSON.stringify({ action: 'ext.positions', payload: { key: key, mmsi: mmsi } }) });
+    const j = JSON.parse(r.getContentText());
+    return j && j.ok ? { ok: true, positions: (j.data && j.data.positions) || {} } : { ok: false, error: (j && j.error) || 'HTTP ' + r.getResponseCode() };
+  } catch (e) { return { ok: false, error: e.message }; }
+}
+/** mmsi → {lat, lon, speed, course, fix, fetched(ms)}；連不上就回空的，全部改由 Datalastic 抓 */
+function mmoPositions_(mmsi) {
+  if (!mmsi.length) return {};
+  const r = mmoCall_(mmsi);
+  if (!r.ok && r.error !== 'not linked') console.warn('MMO positions: ' + r.error);
+  return r.ok ? r.positions : {};
 }
 function aisInterval_() { const n = Number(settings_().ais_interval); return n >= 5 && n <= 1440 ? n : 120; }
 /** GAS 觸發器只能每 1/5/10/15/30 分鐘或每 1/2/4/6/8/12 小時：選一個能整除設定間隔的頻率，執行時再檢查距上次更新是否已滿間隔 */
@@ -1612,13 +1639,23 @@ function aisRefresh_(only) {
   const ships = Repo.all('Vessels').filter(v => ids.indexOf(v.id) >= 0)
     .map(v => ({ id: v.id, name: v.name, mmsi: str_(v.mmsi).replace(/\D/g, '') })).filter(v => v.mmsi.length === 9);
   const out = only ? { updated_at: old.updated_at || nowIso_(), error: old.error || '', pos: Object.assign({}, old.pos) } : { updated_at: nowIso_(), error: '', pos: {} };
-  if (!key) out.error = 'API key not set';
-  else if (ships.length) {
-    const res = UrlFetchApp.fetchAll(ships.map(v => ({ url: AIS_URL + '?api-key=' + encodeURIComponent(key) + '&mmsi=' + v.mmsi, muteHttpExceptions: true })));
+  // 鯨豚系統最近已抓過的船直接用它的船位（不扣點）；它沒在追的船才自己打 Datalastic
+  const fromMmo = mmoPositions_(ships.map(v => v.mmsi)), fresh = (only ? 30 : Math.max(aisInterval_(), 30)) * 60000;
+  const self = ships.filter(v => {
+    const m = fromMmo[v.mmsi];
+    if (!m || !m.fetched || Date.now() - m.fetched > fresh) return true;
+    const prev = old.pos[v.id] || {};
+    out.pos[v.id] = { lat: m.lat, lon: m.lon, speed: m.speed, course: m.course, heading: null, status: '', dest: prev.dest || '',
+      at: m.fix ? new Date(m.fix).toISOString() : new Date(m.fetched).toISOString(), src: 'MMO' };
+    return false;
+  });
+  if (!key && self.length) out.error = 'API key not set';
+  else if (self.length) {
+    const res = UrlFetchApp.fetchAll(self.map(v => ({ url: AIS_URL + '?api-key=' + encodeURIComponent(key) + '&mmsi=' + v.mmsi, muteHttpExceptions: true })));
     const num = x => (x === null || x === undefined || x === '' || !isFinite(Number(x))) ? null : Number(x);
     const errs = [];
     res.forEach((r, i) => {
-      const v = ships[i];
+      const v = self[i];
       let j = null;
       try { j = JSON.parse(r.getContentText()); } catch (e) { j = null; }
       const d = j && j.data;
