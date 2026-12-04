@@ -10,7 +10,7 @@
 // 通知信：Settings.notify_emails（共用收件者）＋ notify_events（啟用的事件）；每日到期提醒由 setup() 建立的觸發器執行。
 // ============================================================
 
-const VERSION = '2.13';
+const VERSION = '2.14';
 const CAT_SAFETY = 'Offshore Safety Training';   // 原 'Sea Survival'（2.1 改名，ensureSchema_ 會遷移舊資料）
 
 const SCHEMAS = {
@@ -566,6 +566,7 @@ function withLock_(fn) {
 function settings_() {
   const o = Object.assign({}, DEFAULT_SETTINGS);
   Repo.all('Settings').forEach(s => { o[s.key] = s.value; });
+  o.google_maps_key = PropertiesService.getScriptProperties().getProperty('GMAP_KEY') || '';   // 從鯨豚系統同步（見 gmapSync_）
   return o;
 }
 // ---- MC 可用的系統管理項目（Admin 在系統設定勾選）----
@@ -826,6 +827,7 @@ function loadData_(u) {
   const personnel = seesAll_(u) ? personnelAll : personnelAll.filter(p => sameCompany_(p.company, u.company));
   const ids = {};
   personnel.forEach(p => { ids[p.id] = true; });
+  try { gmapSync_(); } catch (e) { console.warn('gmap sync: ' + e.message); }
   return {
     user: publicUser_(u),
     settings: settings_(),
@@ -1579,8 +1581,20 @@ function mmoCall_(mmsi) {
     const r = UrlFetchApp.fetch(MMO_API, { method: 'post', contentType: 'text/plain', muteHttpExceptions: true,
       payload: JSON.stringify({ action: 'ext.positions', payload: { key: key, mmsi: mmsi } }) });
     const j = JSON.parse(r.getContentText());
+    if (j && j.ok && j.data && j.data.gmap_key !== undefined) {
+      const props = PropertiesService.getScriptProperties();
+      if (j.data.gmap_key) props.setProperty('GMAP_KEY', String(j.data.gmap_key)); else props.deleteProperty('GMAP_KEY');
+      props.setProperty('GMAP_SYNC', String(Date.now()));
+    }
     return j && j.ok ? { ok: true, positions: (j.data && j.data.positions) || {} } : { ok: false, error: (j && j.error) || 'HTTP ' + r.getResponseCode() };
   } catch (e) { return { ok: false, error: e.message }; }
+}
+/** 地圖底圖用鯨豚系統後台的 Google Map Tiles 金鑰：每 6 小時跟它對一次（船位更新時也會順便同步） */
+function gmapSync_() {
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('MMO_LINK_KEY') || Date.now() - Number(props.getProperty('GMAP_SYNC') || 0) < 6 * 3600e3) return;
+  props.setProperty('GMAP_SYNC', String(Date.now()));   // 失敗也等 6 小時再試，不拖慢每次載入
+  mmoCall_([]);
 }
 /** mmsi → {lat, lon, speed, course, fix, fetched(ms)}；連不上就回空的，全部改由 Datalastic 抓 */
 function mmoPositions_(mmsi) {

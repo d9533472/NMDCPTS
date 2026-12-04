@@ -1796,6 +1796,41 @@ function wxStats(d, c, win) {
 }
 function wxTone(hs, c) { return hs === null || hs === undefined ? 'na' : hs >= c.wave ? 'bad' : hs >= c.wave * 0.8 ? 'warn' : 'ok'; }
 let L_ = window.LEAFLET || null;   // Leaflet（window.L 會跟翻譯函式 L() 撞名，所以載入時另存一份）
+// Google 底圖：金鑰跟鯨豚觀察系統共用（後端從它同步過來）；先建 session 再抓圖磚，沒金鑰或失敗就用 Esri 海洋圖
+const GMAP = { key: '', sess: null, pending: null, err: '' };
+function gmapKey() { return String((S && S.settings && S.settings.google_maps_key) || '').trim(); }
+function gmapSession() {
+  const key = gmapKey();
+  if (!key) return Promise.resolve(null);
+  if (GMAP.key !== key) { GMAP.key = key; GMAP.sess = null; GMAP.pending = null; GMAP.err = ''; }
+  if (GMAP.sess && GMAP.sess.exp > Date.now() + 3600e3) return Promise.resolve(GMAP.sess.id);
+  if (GMAP.err) return Promise.resolve(null);
+  return GMAP.pending || (GMAP.pending = fetch('https://tile.googleapis.com/v1/createSession?key=' + encodeURIComponent(key), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mapType: 'roadmap', language: LANG === 'zh' ? 'zh-TW' : 'en-US', region: 'TW', scale: 'scaleFactor2x', highDpi: true })
+  }).then(r => r.json()).then(j => {
+    if (!j.session) throw new Error((j.error && j.error.message) || 'no session');
+    GMAP.sess = { id: j.session, exp: Number(j.expiry) * 1000 || Date.now() + 86400e3 };
+    return j.session;
+  }).catch(e => { GMAP.err = e.message; console.warn('Google Maps:', e.message); return null; })
+    .finally(() => { GMAP.pending = null; }));
+}
+function wxLayers(free) {
+  if (!free && gmapKey() && GMAP.sess) return [L_.tileLayer('https://tile.googleapis.com/v1/2dtiles/{z}/{x}/{y}?session=' + GMAP.sess.id + '&key=' + encodeURIComponent(GMAP.key),
+    { maxZoom: 20, attribution: 'Map data ©' + new Date().getFullYear() + ' Google' })];
+  return [L_.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer/tile/{z}/{y}/{x}', { maxZoom: 13, attribution: 'Esri, GEBCO, NOAA' }),
+    L_.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Reference/MapServer/tile/{z}/{y}/{x}', { maxZoom: 13 })];
+}
+function wxTiles(map) {
+  const add = ls => ls.map(l => l.addTo(map));
+  if (!gmapKey() || GMAP.sess) return add(wxLayers());
+  const fb = add(wxLayers(true));   // Google session 還沒好：先顯示 Esri，好了再換
+  gmapSession().then(id => {
+    if (!id || !map.getContainer().isConnected) return;
+    fb.forEach(l => map.removeLayer(l));
+    add(wxLayers()).forEach(l => l.bringToBack());
+  });
+}
 function wxPin(hs, c) {
   return L_.divIcon({ className: '', iconSize: null, html: `<div class="wx-pin ${wxTone(hs, c)}">${wxNum(hs, 1)}</div>` });
 }
@@ -2029,8 +2064,7 @@ function renderWeather() {
     if (L_) {
       WX.map = L_.map('wxMap', { scrollWheelZoom: false, zoomControl: true });
       WX.map.zoomControl.setPosition('topright');
-      L_.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer/tile/{z}/{y}/{x}', { maxZoom: 13, attribution: 'Esri, GEBCO, NOAA' }).addTo(WX.map);
-      L_.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Reference/MapServer/tile/{z}/{y}/{x}', { maxZoom: 13 }).addTo(WX.map);
+      wxTiles(WX.map);
       if (c.pts.length > 1) L_.polyline(c.pts.map(p => [p.lat, p.lon]), { color: '#002038', weight: 3, opacity: .55, dashArray: '7 6' }).addTo(WX.map);
       WX.layer = L_.layerGroup().addTo(WX.map);
       WX.bounds = L_.latLngBounds(c.pts.map(p => [p.lat, p.lon])).pad(0.12);
